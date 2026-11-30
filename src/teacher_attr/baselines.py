@@ -9,12 +9,14 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import StandardScaler
 
 
-def matching_tfidf(splits: dict, teachers: list[str]) -> np.ndarray:
+def matching_tfidf(
+    splits: dict, teachers: list[str], *, train_teachers: list[str] | None = None
+) -> np.ndarray:
     train = splits["train"]
     vectorizer = TfidfVectorizer(ngram_range=(1, 2), token_pattern=r"(?u)\b\w+\b|[^\w\s]")
     vectorizer.fit(
         [r["student_response"] for r in train]
-        + [r["teacher_responses"][t] for r in train for t in teachers]
+        + [r["teacher_responses"][t] for r in train for t in (train_teachers or teachers)]
     )
     test = splits["test"]
     student = vectorizer.transform([r["student_response"] for r in test])

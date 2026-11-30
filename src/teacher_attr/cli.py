@@ -141,6 +141,19 @@ def main(argv: list[str] | None = None) -> None:
     )
     variant.add_argument("--value", default="")
     variant.add_argument("--output", required=True)
+    unseen = commands.add_parser(
+        "prepare-unseen-teacher", help="Prepare a held-out teacher lineage"
+    )
+    unseen.add_argument("--output", required=True)
+    unseen.add_argument("--teacher", required=True)
+    unseen.add_argument("--model", required=True)
+    unseen.add_argument("--revision", required=True)
+    unseen.add_argument("--identity-pattern", action="append", default=[])
+    unseen_eval = commands.add_parser(
+        "evaluate-unseen-teacher", help="Frozen retrieval on a fifth teacher"
+    )
+    unseen_eval.add_argument("--reference-config", required=True)
+    unseen_eval.add_argument("--checkpoint", required=True)
     collection = commands.add_parser("collect", help="Collect amount/robustness/seed figure data")
     collection.add_argument("--evaluations", nargs="+", required=True)
     collection.add_argument("--output", required=True)
@@ -237,6 +250,16 @@ def main(argv: list[str] | None = None) -> None:
         from teacher_attr.evaluation import evaluate
 
         result = evaluate(cfg, args.checkpoint, args.frozen, args.name, args.reference_config)
+    elif args.command == "prepare-unseen-teacher":
+        from teacher_attr.unseen_teacher import prepare_unseen_teacher
+
+        result = prepare_unseen_teacher(
+            cfg, args.output, args.teacher, args.model, args.revision, args.identity_pattern
+        )
+    elif args.command == "evaluate-unseen-teacher":
+        from teacher_attr.unseen_teacher import evaluate_unseen_teacher
+
+        result = evaluate_unseen_teacher(cfg, args.reference_config, args.checkpoint)
     elif args.command == "evaluate-paper":
         from teacher_attr.paper_evaluation import evaluate_paper
 

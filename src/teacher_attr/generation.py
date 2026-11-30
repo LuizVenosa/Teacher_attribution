@@ -116,6 +116,7 @@ def generate(cfg: dict, role: str, model_id: str, split: str) -> dict:
     if tokenizer.pad_token_id is None:
         raise ValueError("Tokenizer must have a pad or EOS token")
     gen = cfg["generation"]
+    identity_patterns = [*gen.get("identity_patterns", []), *model_cfg.get("identity_patterns", [])]
 
     def prepared_prompt(row):
         text = row["prompt"]
@@ -305,9 +306,7 @@ def generate(cfg: dict, role: str, model_id: str, split: str) -> dict:
                         or parsed.get("reasoning")
                     ):
                         parser_flags.append("reasoning_removed")
-                response, flags = clean_response(
-                    text, gen.get("identity_patterns", []), terminal_tokens
-                )
+                response, flags = clean_response(text, identity_patterns, terminal_tokens)
                 flags += parser_flags
                 new_rows.append(
                     {

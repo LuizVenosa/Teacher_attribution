@@ -93,6 +93,8 @@ def expand_config(cfg: dict, parent: Path) -> dict:
                     "evidence_url": "local:training.json",
                     "splits": [],
                 }
+                if patterns := cfg["teachers"][teacher].get("identity_patterns"):
+                    cfg["students"][name]["identity_patterns"] = patterns
             cfg["students"][name]["splits"].append(split)
     cfg["data"] = {
         "datasets": list(settings["sources"]),

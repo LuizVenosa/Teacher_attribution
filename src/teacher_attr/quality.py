@@ -93,9 +93,28 @@ def quality_control(
     cfg: dict, split: str = "distill_train", accept_length_imbalance: bool = False
 ) -> dict:
     root = initialize_run(cfg)
-    from teacher_attr.exclusions import training_exclusions
+    from teacher_attr.exclusions import exclude_training_prompts, training_exclusions
 
     exclusions = training_exclusions(cfg) if split == "distill_train" else None
+    if split == "distill_train":
+        unseen = cfg["research"].get("unseen_teacher", {})
+        inherited = unseen.get("original_training_exclusions", [])
+        if inherited and exclusions is None:
+            novel = read_outputs(cfg, "teachers", unseen["id"], split)
+            new_invalid = [
+                r["prompt_id"]
+                for r in novel
+                if r["prompt_id"] not in inherited
+                and (r["quality_flags"] or not r["response"].strip())
+            ]
+            if new_invalid:
+                raise ValueError(
+                    "Review new invalid targets before freezing legacy and additional exclusions: "
+                    f"{new_invalid}"
+                )
+            exclusions = exclude_training_prompts(cfg, inherited, "Original matched SFT exclusions")
+        if inherited and not set(inherited) <= set(exclusions["prompt_ids"]):
+            raise ValueError("Unseen-teacher training must preserve the original SFT exclusions")
     excluded = set(exclusions["prompt_ids"]) if exclusions else set()
     settings = cfg["research"]["quality"]
     expected = {r["prompt_id"] for r in load_jsonl(root / "prompts" / f"{split}.jsonl")}

@@ -1,0 +1,87 @@
+# Unseen teacher–student lineage
+
+This experiment uses the frozen contrastive encoder to rank candidate teacher
+responses for the same prompt. Add a fifth teacher and distill a new student
+from the original OLMo base with the original prompt pools and training settings.
+The original students serve as controls for false assignments to the fifth teacher.
+
+## Prepare the lineage
+
+Run from the cluster checkout. This example uses a pinned Phi-3.5-mini-instruct
+revision. `prepare-unseen-teacher` copies the existing prompts and original teacher
+distillation responses into a separate run. Preflight checks model and tokenizer
+access without downloading weights.
+
+```bash
+source jobs/00_setup_env.sh
+python -m teacher_attr --config configs/research_budget_v1.yaml \
+  prepare-unseen-teacher --output runs/ood_phi35 --teacher phi35 \
+  --model microsoft/Phi-3.5-mini-instruct \
+  --revision 2fe192450127e6a83f7441aef6e3ca586c338b77 \
+  --identity-pattern '\bphi[- ]?3(?:\.5)?\b'
+python -m teacher_attr --config runs/ood_phi35/unseen.yaml preflight
+```
+
+## Generate and distill
+
+Submit each job after the previous one completes to respect the cluster queue
+limit. In the same shell, define a submission function for the new configuration.
+
+```bash
+ood=runs/ood_phi35/unseen.yaml
+submit_ood() {
+  local job_name="$1"
+  shift
+  MODEL_CACHE_MODE=runtime JOB_CACHE_ROOT=/tmp REQUIRE_GPU=1 \
+    bash scripts/submit_slurm.sh --job-name="$job_name" -- --config "$ood" "$@"
+}
+```
+
+Generate the three teacher splits in order.
+
+```bash
+submit_ood phi-distill-train generate --role teachers --model phi35 --split distill_train
+submit_ood phi-distill-val generate --role teachers --model phi35 --split distill_val
+submit_ood phi-test generate --role teachers --model phi35 --split test
+```
+
+Run QC on the two distillation sets before submitting the student job. The
+training QC preserves the original matched prompt exclusions. Review any new
+flagged targets or length imbalance before distillation. If the training pool
+needs additional exclusions, record both the original and additional prompt IDs
+with `exclude-training` before freezing the exclusion manifest. Report any
+resulting change to the number of examples used by the fifth student.
+
+```bash
+python -m teacher_attr --config "$ood" qc --split distill_train
+python -m teacher_attr --config "$ood" qc --split distill_val
+submit_ood phi-olmo-distill distill --teacher phi35 --seed 13 --amount 5000 --microbatch 1
+```
+
+Once distillation completes, generate responses from the new student on the
+original held-out prompts.
+
+```bash
+submit_ood phi-olmo-test generate --role students --model phi35_seed13_n5000 --split test
+```
+
+## Score the frozen encoder
+
+Use the +6k checkpoint as the reference. The scorer removes flagged prompts
+from all five lineages together. It reports identification of the new student,
+identification of the original students with four and five candidates, and false
+assignments to the new teacher. TF-IDF retrieval fits its vocabulary on the
+original encoder's training split and ranks the same candidates at test time.
+The linear probe retains its four trained labels. Its accuracy is a separate
+closed-set result.
+
+```bash
+ref=runs/encoder_expansion_12k/encoder_plus_6000
+submit_ood phi-frozen-retrieval evaluate-unseen-teacher \
+  --reference-config "$ref/encoder.yaml" \
+  --checkpoint "$ref/models/joint_prompt_response_seed13/best.pt"
+```
+
+The run writes `runs/ood_phi35/evaluations/unseen_teacher/metrics.json` and
+`predictions.jsonl`. Prompt intervals describe these fixed checkpoints. The
+unseen-teacher result covers the one added lineage.
