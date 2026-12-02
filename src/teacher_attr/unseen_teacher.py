@@ -19,6 +19,16 @@ from teacher_attr.pairs import align, load_pairs
 from teacher_attr.prompts import verify_prompts
 from teacher_attr.research import POOLS
 
+UNSEEN_METHODS = {
+    "trained_cosine",
+    "tfidf_matching",
+    "frozen_cosine",
+    "generic_cosine",
+    "bow",
+    "bertscore",
+}
+ENCODER_METHODS = {"trained_cosine", "frozen_cosine", "generic_cosine"}
+
 
 def prepare_unseen_teacher(cfg, destination, teacher, model, revision, identity_patterns=()):
     parent = initialize_run(cfg)
@@ -158,45 +168,106 @@ def retrieval_metrics(scores, rows, teachers, repeats, seed):
     return result
 
 
-def evaluate_unseen_teacher(cfg, reference_config, checkpoint):
+def unseen_encoder_scores(reference, checkpoint, rows, teachers, methods):
     import torch
+    from transformers import AutoTokenizer
 
+    from teacher_attr.encoders import AttributionEncoder
     from teacher_attr.evaluation import encode_rows
     from teacher_attr.training import load_checkpoint
 
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    scores = {}
+    if {"trained_cosine", "frozen_cosine"} & methods:
+        model, tokenizer, payload = load_checkpoint(checkpoint, reference, device)
+        enc = payload["encoder"]
+        if "trained_cosine" in methods:
+            if enc["objective"] == "classification":
+                raise ValueError(
+                    "Unseen-teacher retrieval requires a contrastively trained encoder"
+                )
+            scores["trained_cosine"] = encode_rows(
+                model, tokenizer, rows, enc, teachers, device, projected=True
+            )["cosine"]
+        del model
+        if "frozen_cosine" in methods:
+            frozen = {**enc, "revision": payload.get("resolved_revision") or enc["revision"]}
+            model = AttributionEncoder.pretrained(frozen, len(teachers)).to(device)
+            scores["frozen_cosine"] = encode_rows(
+                model, tokenizer, rows, frozen, teachers, device, projected=False
+            )["cosine"]
+            del model
+    if "generic_cosine" in methods:
+        generic = {
+            **reference["encoder"],
+            **reference["evaluation"]["generic_encoder"],
+            "input_mode": "response",
+        }
+        model = AttributionEncoder.pretrained(generic, len(teachers)).to(device)
+        tokenizer = AutoTokenizer.from_pretrained(generic["hf_name"], revision=generic["revision"])
+        scores["generic_cosine"] = encode_rows(
+            model, tokenizer, rows, generic, teachers, device, projected=False
+        )["cosine"]
+    return scores
+
+
+def evaluate_unseen_teacher(
+    cfg,
+    reference_config,
+    checkpoint,
+    *,
+    name="unseen_teacher",
+    methods=("trained_cosine", "tfidf_matching"),
+    bertscore_overflow="error",
+):
+    if not re.fullmatch(r"[a-z0-9_-]+", name):
+        raise ValueError("Evaluation name must be a safe lowercase identifier")
+    methods = set(methods)
+    if not methods or methods - UNSEEN_METHODS:
+        raise ValueError(f"Choose evaluation methods from {', '.join(sorted(UNSEEN_METHODS))}")
+    if bertscore_overflow not in {"error", "truncate"}:
+        raise ValueError("Unknown BERTScore overflow policy")
     reference = load_config(reference_config)
     original, rows, teachers, excluded = unseen_test_rows(cfg, reference)
-    out = Path(cfg["run_dir"]) / "evaluations" / "unseen_teacher"
+    out = Path(cfg["run_dir"]) / "evaluations" / name
     if out.exists():
         raise ValueError(f"Evaluation already exists: {out}")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model, tokenizer, payload = load_checkpoint(checkpoint, reference, device)
-    if payload["encoder"]["objective"] == "classification":
-        raise ValueError("Unseen-teacher retrieval requires a contrastively trained encoder")
-    encoded = encode_rows(model, tokenizer, rows, payload["encoder"], teachers, device, True)
-    scores = {
-        "trained_cosine": encoded["cosine"],
-        "tfidf_matching": matching_tfidf(
-            {"train": original["train"], "test": rows}, teachers, train_teachers=teachers[:-1]
-        ),
-    }
-    report = {
-        "teacher_ids": teachers,
-        "unseen_teacher": teachers[-1],
-        "reference_checkpoint_sha256": file_hash(checkpoint),
-        "reference_pair_sha256": payload["pair_sha256"],
-        "retained_prompts": len({r["prompt_id"] for r in rows}),
-        "excluded_prompt_ids": excluded,
-        "methods": {
-            name: retrieval_metrics(
-                value, rows, teachers, cfg["evaluation"]["bootstrap_repeats"], cfg["seed"]
-            )
-            for name, value in scores.items()
-        },
-    }
+    matched = {"train": original["train"], "test": rows}
+    scores = {}
+    if methods & ENCODER_METHODS:
+        scores.update(unseen_encoder_scores(reference, checkpoint, rows, teachers, methods))
+    if "tfidf_matching" in methods:
+        scores["tfidf_matching"] = matching_tfidf(matched, teachers, train_teachers=teachers[:-1])
+    if "bow" in methods:
+        from teacher_attr.paper_baselines import bow_scores
+
+        scores["bow"] = bow_scores(matched, teachers, train_teachers=teachers[:-1])
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp) / "evaluation"
+        report = {
+            "teacher_ids": teachers,
+            "unseen_teacher": teachers[-1],
+            "reference_checkpoint_sha256": file_hash(checkpoint),
+            "reference_pair_sha256": {
+                split: file_hash(Path(reference["run_dir"]) / "pairs" / f"{split}.jsonl")
+                for split in original
+            },
+            "retained_prompts": len({r["prompt_id"] for r in rows}),
+            "excluded_prompt_ids": excluded,
+        }
+        if "bertscore" in methods:
+            from teacher_attr.paper_scoring import bertscore_matching
+
+            scores["bertscore"], report["bertscore"] = bertscore_matching(
+                reference, rows, teachers, stage, overflow=bertscore_overflow
+            )
+        report["methods"] = {
+            method: retrieval_metrics(
+                value, rows, teachers, cfg["evaluation"]["bootstrap_repeats"], cfg["seed"]
+            )
+            for method, value in scores.items()
+        }
         save_json(stage / "metrics.json", report)
         write_jsonl(
             stage / "predictions.jsonl",

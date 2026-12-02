@@ -228,8 +228,8 @@ def classifier_scores(splits, teachers, cfg, method, scope, nlp=None):
     return scores, selection
 
 
-def bow_scores(splits, teachers):
-    training = teacher_examples(splits["train"], teachers)
+def bow_scores(splits, teachers, *, train_teachers=None):
+    training = teacher_examples(splits["train"], train_teachers or teachers)
     vectorizer = CountVectorizer(token_pattern=r"(?u)\b\w+\b|[^\w\s]")
     vectorizer.fit([r["response"] for r in training])
     test = splits["test"]

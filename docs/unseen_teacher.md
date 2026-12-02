@@ -85,3 +85,25 @@ submit_ood phi-frozen-retrieval evaluate-unseen-teacher \
 The run writes `runs/ood_phi35/evaluations/unseen_teacher/metrics.json` and
 `predictions.jsonl`. Prompt intervals describe these fixed checkpoints. The
 unseen-teacher result covers the one added lineage.
+
+## Compare additional retrieval baselines
+
+Run the same five-candidate test with pretrained ModernBERT, MiniLM, bag-of-words
+cosine, and BERTScore. Pretrained ModernBERT uses the trained encoder's tokenizer,
+input mode, prompt cap, and response budget. MiniLM uses its usual response-only
+input. Bag-of-words fits the vocabulary on the four original teacher training
+responses. The BERTScore audit records truncation at its token limit. Each method
+sees the same retained prompts and all five candidate responses.
+
+```bash
+submit_ood phi-extra-baselines evaluate-unseen-teacher \
+  --reference-config "$ref/encoder.yaml" \
+  --checkpoint "$ref/models/joint_prompt_response_seed13/best.pt" \
+  --name unseen_teacher_baselines \
+  --methods frozen_cosine generic_cosine bow bertscore \
+  --bertscore-overflow truncate
+```
+
+This writes `runs/ood_phi35/evaluations/unseen_teacher_baselines/` alongside the
+original trained-cosine and TF-IDF report. Model downloads use the job's runtime
+cache.

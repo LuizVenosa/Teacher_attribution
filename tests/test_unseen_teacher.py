@@ -7,7 +7,12 @@ from teacher_attr.config import file_hash, fingerprint, load_config
 from teacher_attr.generation import generation_spec, output_path, read_outputs
 from teacher_attr.io import save_json, save_yaml, write_jsonl
 from teacher_attr.research import POOLS
-from teacher_attr.unseen_teacher import prepare_unseen_teacher, retrieval_metrics, unseen_test_rows
+from teacher_attr.unseen_teacher import (
+    evaluate_unseen_teacher,
+    prepare_unseen_teacher,
+    retrieval_metrics,
+    unseen_test_rows,
+)
 
 
 def store_outputs(cfg, role, name, split, prompts, flagged=()):
@@ -29,7 +34,7 @@ def store_outputs(cfg, role, name, split, prompts, flagged=()):
     )
 
 
-def test_unseen_teacher_reuses_distillation_and_aligns_one_matched_test_pool(tmp_path):
+def test_unseen_teacher_reuses_distillation_and_aligns_one_matched_test_pool(tmp_path, monkeypatch):
     original = tmp_path / "original"
     raw = load_config("configs/research_qc_v3.yaml")
     original_config = tmp_path / "original.yaml"
@@ -106,6 +111,39 @@ def test_unseen_teacher_reuses_distillation_and_aligns_one_matched_test_pool(tmp
     assert len(rows) == len(candidates)
     assert {r["prompt_id"] for r in rows} == {"test-0"}
     assert all(list(r["teacher_responses"]) == candidates for r in rows)
+
+    checkpoint = tmp_path / "best.pt"
+    checkpoint.write_bytes(b"mock checkpoint")
+    cosine = np.eye(len(candidates))
+
+    def encoder_scores(reference, checkpoint_path, test_rows, test_teachers, methods):
+        assert reference == cfg
+        assert checkpoint_path == checkpoint
+        assert test_rows == rows and test_teachers == candidates
+        return {name: cosine for name in ("frozen_cosine", "generic_cosine") if name in methods}
+
+    def bertscore_scores(reference, test_rows, test_teachers, out, *, overflow):
+        assert reference == cfg
+        assert test_rows == rows and test_teachers == candidates
+        save_json(out / "bertscore_token_audit.json", {"overflow_policy": overflow})
+        return cosine, {"overflow_policy": overflow}
+
+    monkeypatch.setattr("teacher_attr.unseen_teacher.unseen_encoder_scores", encoder_scores)
+    monkeypatch.setattr("teacher_attr.paper_scoring.bertscore_matching", bertscore_scores)
+    report = evaluate_unseen_teacher(
+        variant,
+        original_config,
+        checkpoint,
+        name="extra_baselines",
+        methods=("frozen_cosine", "generic_cosine", "bow", "bertscore"),
+        bertscore_overflow="truncate",
+    )
+    assert set(report["methods"]) == {"frozen_cosine", "generic_cosine", "bow", "bertscore"}
+    assert report["bertscore"]["overflow_policy"] == "truncate"
+    out = Path(variant["run_dir"]) / "evaluations/extra_baselines"
+    assert (out / "predictions.jsonl").is_file()
+    assert (out / "bertscore_token_audit.json").is_file()
+    assert not (out.parent / "unseen_teacher").exists()
 
 
 def test_retrieval_reports_false_new_assignments_separately():

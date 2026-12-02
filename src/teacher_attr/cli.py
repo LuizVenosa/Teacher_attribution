@@ -154,6 +154,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     unseen_eval.add_argument("--reference-config", required=True)
     unseen_eval.add_argument("--checkpoint", required=True)
+    unseen_eval.add_argument("--name", default="unseen_teacher")
+    unseen_eval.add_argument(
+        "--methods", nargs="+", default=["trained_cosine", "tfidf_matching"], metavar="METHOD"
+    )
+    unseen_eval.add_argument("--bertscore-overflow", choices=["error", "truncate"], default="error")
     collection = commands.add_parser("collect", help="Collect amount/robustness/seed figure data")
     collection.add_argument("--evaluations", nargs="+", required=True)
     collection.add_argument("--output", required=True)
@@ -259,7 +264,14 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "evaluate-unseen-teacher":
         from teacher_attr.unseen_teacher import evaluate_unseen_teacher
 
-        result = evaluate_unseen_teacher(cfg, args.reference_config, args.checkpoint)
+        result = evaluate_unseen_teacher(
+            cfg,
+            args.reference_config,
+            args.checkpoint,
+            name=args.name,
+            methods=args.methods,
+            bertscore_overflow=args.bertscore_overflow,
+        )
     elif args.command == "evaluate-paper":
         from teacher_attr.paper_evaluation import evaluate_paper
 
