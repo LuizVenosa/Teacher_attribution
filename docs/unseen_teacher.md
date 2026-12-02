@@ -107,3 +107,47 @@ submit_ood phi-extra-baselines evaluate-unseen-teacher \
 This writes `runs/ood_phi35/evaluations/unseen_teacher_baselines/` alongside the
 original trained-cosine and TF-IDF report. Model downloads use the job's runtime
 cache.
+
+## Measure transfer at each encoder training size
+
+Use the joint checkpoints from the original-data and +3k evaluations. Reuse the
+existing +6k retrieval report. All three evaluations use the same test responses
+from the five lineages and the same five candidate teachers. These jobs load local
+checkpoints and run offline. Submit one at a time.
+
+```bash
+run_phi_scale() {
+  local size="$1" config="$2" previous_eval="$3" checkpoint
+  checkpoint=$(python3 - "$previous_eval/metrics.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text())
+encoder = report["encoders"]["trained"]
+if encoder["config"]["objective"] != "joint" or not encoder["checkpoint"]:
+    raise SystemExit("Expected a joint-training checkpoint in the previous evaluation")
+print(encoder["checkpoint"])
+PY
+  ) || return
+  MODEL_CACHE_MODE=offline REQUIRE_GPU=1 \
+    bash scripts/submit_slurm.sh --partition=stud --qos=stud \
+    --job-name="phi-retrieval-$size" \
+    -- --config runs/ood_phi35/unseen.yaml evaluate-unseen-teacher \
+    --reference-config "$config" --checkpoint "$checkpoint" \
+    --name "unseen_teacher_$size" --methods trained_cosine
+}
+
+run_phi_scale base configs/research_budget_v1.yaml \
+  runs/research_budget_v1/evaluations/primary_v2
+
+three=runs/encoder_expansion_12k/encoder_plus_3000
+run_phi_scale plus3k "$three/encoder.yaml" "$three/evaluations/plus3k_joint"
+```
+
+Read `unseen_teacher_base`, `unseen_teacher_plus3k`, and `unseen_teacher` (the
+original +6k run) under `runs/ood_phi35/evaluations/`. Compare unseen-teacher
+recall, false Phi assignments, and four- and five-candidate accuracy on the
+original students. Confirm that the retained prompt count and excluded prompt IDs
+are identical before comparing scores. These runs vary attribution encoder
+training data size using the same students, rather than varying distillation data.
