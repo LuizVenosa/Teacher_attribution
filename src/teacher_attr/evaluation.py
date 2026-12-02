@@ -22,7 +22,7 @@ from teacher_attr.metrics import (
 from teacher_attr.pairs import load_pairs
 
 
-def fit_probe(features: dict, labels: dict, candidates: list[float]):
+def fit_probe(features: dict, labels: dict, candidates: list[float], *, predict_split="test"):
     best, best_acc, best_c = None, -1.0, None
     for c in candidates:
         model = LogisticRegression(C=c, max_iter=3000, class_weight="balanced")
@@ -33,7 +33,10 @@ def fit_probe(features: dict, labels: dict, candidates: list[float]):
         accuracy = np.mean(model.predict(features["val"]) == labels["val"])
         if accuracy > best_acc:
             best, best_acc, best_c = model, accuracy, c
-    return best.predict_proba(features["test"]), {"C": best_c, "val_accuracy": float(best_acc)}
+    return best.predict_proba(features[predict_split]), {
+        "C": best_c,
+        "val_accuracy": float(best_acc),
+    }
 
 
 def lexical_scores(splits: dict, labels: dict, candidates: list[float]):

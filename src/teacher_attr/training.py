@@ -60,6 +60,29 @@ def prepare_encoder(enc, num_teachers, seed, device):
     return model, tokenizer
 
 
+def validation_probe_score(model, tokenizer, splits, enc, teachers, device, candidates):
+    from teacher_attr.evaluation import encode_rows, fit_probe
+
+    features = {
+        split: encode_rows(
+            model,
+            tokenizer,
+            splits[split],
+            enc,
+            teachers,
+            device,
+            projected=True,
+            include_teachers=False,
+        )["embeddings"]
+        for split in ("train", "val")
+    }
+    labels = {
+        split: [teachers.index(row["true_teacher"]) for row in splits[split]] for split in features
+    }
+    _, selection = fit_probe(features, labels, candidates, predict_split="val")
+    return selection["val_accuracy"]
+
+
 def train(
     cfg: dict,
     objective: str | None = None,
@@ -69,6 +92,8 @@ def train(
     negatives: str | None = None,
     classification_weight: float | None = None,
     baseline: str | None = None,
+    *,
+    matched_probe_selection: bool = False,
 ) -> dict:
     root = initialize_run(cfg)
     enc = {
@@ -107,6 +132,10 @@ def train(
         suffix += f"_{enc['negatives']}"
     if classification_weight is not None:
         suffix += f"_lambda{classification_weight:g}"
+    if matched_probe_selection:
+        suffix += "_matched_probe"
+        enc["checkpoint_selection"] = "validation_linear_probe_accuracy"
+        enc["early_stopping"] = False
     directory = directory.with_name(directory.name + suffix)
     if directory.exists():
         raise ValueError(f"Training directory already exists: {directory}. Use a new seed/run.")
@@ -119,7 +148,7 @@ def train(
         s: DataLoader(
             splits[s], batch_size=enc["batch_size"], shuffle=s == "train", collate_fn=collator
         )
-        for s in ("train", "val")
+        for s in (("train",) if matched_probe_selection else ("train", "val"))
     }
     directory.mkdir(parents=True)
     tokenizer.save_pretrained(directory / "tokenizer")
@@ -155,15 +184,49 @@ def train(
         )
         save_json(directory / "training.json", summary)
 
-    fit_encoder(model, loaders, enc, device, len(teachers), save_best, save_summary)
+    scorer = None
+    if matched_probe_selection:
+        scorer = partial(
+            validation_probe_score,
+            tokenizer=tokenizer,
+            splits={s: splits[s] for s in ("train", "val")},
+            enc=enc,
+            teachers=teachers,
+            device=device,
+            candidates=cfg["evaluation"]["logreg_c"],
+        )
+    fit_encoder(
+        model, loaders, enc, device, len(teachers), save_best, save_summary, validation_score=scorer
+    )
     return summary
 
 
-def fit_encoder(model, loaders, enc, device, num_teachers, save_best, save_summary=None):
+def native_validation_score(model, loader, device, enc, num_teachers):
+    correct, count = 0, 0
+    with torch.inference_mode():
+        for batch in loader:
+            _, scores, labels = batch_forward(model, batch, device, enc, num_teachers)
+            correct += (scores.argmax(-1) == labels).sum().item()
+            count += len(labels)
+    return correct / count
+
+
+def fit_encoder(
+    model,
+    loaders,
+    enc,
+    device,
+    num_teachers,
+    save_best,
+    save_summary=None,
+    *,
+    validation_score=None,
+):
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=enc["learning_rate"], weight_decay=enc["weight_decay"]
     )
     history, best, stale, best_epoch = [], -1.0, 0, 0
+    optimizer_steps = 0
     for epoch in range(1, enc["epochs"] + 1):
         model.train()
         total, n = 0.0, 0
@@ -187,18 +250,17 @@ def fit_encoder(model, loaders, enc, device, num_teachers, save_best, save_summa
                         parameter.grad.div_(window_rows)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
                 optimizer.step()
+                optimizer_steps += 1
                 optimizer.zero_grad(set_to_none=True)
                 window_rows = 0
             total += loss.item() * len(labels)
             n += len(labels)
         model.eval()
-        correct, val_n = 0, 0
-        with torch.inference_mode():
-            for batch in loaders["val"]:
-                _, scores, labels = batch_forward(model, batch, device, enc, num_teachers)
-                correct += (scores.argmax(-1) == labels).sum().item()
-                val_n += len(labels)
-        accuracy = correct / val_n
+        accuracy = (
+            validation_score(model)
+            if validation_score is not None
+            else native_validation_score(model, loaders["val"], device, enc, num_teachers)
+        )
         history.append({"epoch": epoch, "train_loss": total / n, "val_accuracy": accuracy})
         print(f"epoch={epoch} loss={total / n:.4f} val_accuracy={accuracy:.4f}", flush=True)
         if accuracy > best:
@@ -206,15 +268,17 @@ def fit_encoder(model, loaders, enc, device, num_teachers, save_best, save_summa
             save_best(epoch)
         else:
             stale += 1
+        early_stopped = enc.get("early_stopping", True) and stale >= enc["patience"]
         progress = {
             "history": history,
             "best_epoch": best_epoch,
             "best_val_accuracy": best,
-            "early_stopped": stale >= enc["patience"],
+            "early_stopped": early_stopped,
+            "optimizer_steps": optimizer_steps,
         }
         if save_summary is not None:
             save_summary(progress)
-        if stale >= enc["patience"]:
+        if early_stopped:
             break
     return progress
 

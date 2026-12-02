@@ -165,6 +165,76 @@ teacher-attr --config CONFIG train --input-mode response
 
 The extension pools an explicitly chosen early/middle hidden layer, transforms it in a structural branch, and optionally fuses it with the final semantic layer. It requires a completed same-data baseline artifact. Early-layer representations are a hypothesis about structure, not proof of syntactic disentanglement. No PoS features are required at inference. The training-only structural probe and paraphrase consistency loss are optional, unimplemented extensions. Select classification-loss weights by recorded validation performance, never test accuracy.
 
+### Match the checkpoint rule across objectives
+
+This comparison uses the same +6k pairs, input format, seed, optimizer settings,
+and number of training updates for joint, classification-only, and contrastive-only
+training. Each epoch fits the same linear probe on the training embeddings and
+selects the checkpoint by probe accuracy on the validation embeddings. Each run
+completes the configured epoch budget and keeps its best checkpoint. The two
+contrasts measure the effect of adding teacher-response contrastive supervision
+and the effect of adding the classification loss to contrastive training.
+
+Run the pretrained ModernBERT control once on the same +6k split.
+
+```bash
+six=runs/encoder_expansion_12k/encoder_plus_6000
+MODEL_CACHE_MODE=runtime JOB_CACHE_ROOT=/tmp REQUIRE_GPU=1 \
+bash scripts/submit_slurm.sh --partition=stud --qos=stud \
+  --job-name=eval-plus6k-frozen \
+  -- --config "$six/encoder.yaml" evaluate --frozen --name plus6k_frozen
+```
+
+Submit each training job from the HPC checkout.
+
+```bash
+six=runs/encoder_expansion_12k/encoder_plus_6000
+submit_matched() {
+  local objective="$1"
+  MODEL_CACHE_MODE=runtime JOB_CACHE_ROOT=/tmp REQUIRE_GPU=1 \
+    bash scripts/submit_slurm.sh --partition=stud --qos=stud \
+    --job-name="matched-$objective" -- --config "$six/encoder.yaml" \
+    train --objective "$objective" --input-mode prompt_response --seed 13 \
+    --matched-probe-selection
+}
+
+submit_matched joint
+submit_matched classification
+submit_matched contrastive
+```
+
+Evaluate each run after its training job completes.
+
+```bash
+submit_matched_eval() {
+  local objective="$1"
+  MODEL_CACHE_MODE=runtime JOB_CACHE_ROOT=/tmp REQUIRE_GPU=1 \
+    bash scripts/submit_slurm.sh --partition=stud --qos=stud \
+    --job-name="eval-matched-$objective" -- --config "$six/encoder.yaml" \
+    evaluate --name "plus6k_matched_$objective" \
+    --checkpoint "$six/models/${objective}_prompt_response_seed13_matched_probe/best.pt"
+}
+
+submit_matched_eval joint
+submit_matched_eval classification
+submit_matched_eval contrastive
+```
+
+Use the saved predictions for paired prompt intervals. Compare the
+`trained_probe` rows and report the checkpoint-selection rule and optimizer step
+counts recorded in each training report.
+
+```bash
+source jobs/00_setup_env.sh
+for objective in classification contrastive; do
+  python -m teacher_attr --config "$six/encoder.yaml" compare \
+    --reference "$six/evaluations/plus6k_matched_$objective" \
+    --variant "$six/evaluations/plus6k_matched_joint" \
+    --output "$six/evaluations/matched_joint_minus_$objective.json" \
+    | grep -A 6 '"trained_probe"'
+done
+```
+
 ## 9. Collect paper data
 
 ```bash

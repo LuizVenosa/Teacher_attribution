@@ -41,6 +41,11 @@ def main(argv: list[str] | None = None) -> None:
     train.add_argument("--negatives", choices=["same_prompt", "random"])
     train.add_argument("--classification-weight", type=float)
     train.add_argument("--baseline", help="Required before latent-structure training")
+    train.add_argument(
+        "--matched-probe-selection",
+        action="store_true",
+        help="Run all configured epochs and select by the same validation linear probe",
+    )
     evaluate = commands.add_parser("evaluate", help="Evaluate baselines and optional encoder")
     evaluate.add_argument("--checkpoint")
     evaluate.add_argument(
@@ -48,7 +53,7 @@ def main(argv: list[str] | None = None) -> None:
         help="Keep the original encoder and probe training data for robustness tests",
     )
     evaluate.add_argument(
-        "--frozen", action="store_true", help="Include pretrained MiniLM controls"
+        "--frozen", action="store_true", help="Include controls from the pretrained encoder"
     )
     evaluate.add_argument("--name", default="evaluation")
     paper = commands.add_parser(
@@ -250,6 +255,7 @@ def main(argv: list[str] | None = None) -> None:
             args.negatives,
             args.classification_weight,
             args.baseline,
+            matched_probe_selection=args.matched_probe_selection,
         )
     elif args.command == "evaluate":
         from teacher_attr.evaluation import evaluate

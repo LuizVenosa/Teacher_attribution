@@ -1,10 +1,21 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from teacher_attr.config import SPLITS
 from teacher_attr.io import load_jsonl, write_jsonl
+
+
+def test_probe_selection_can_score_validation_without_test_features():
+    from teacher_attr.evaluation import fit_probe
+
+    features = {"train": np.array([[-2], [-1], [1], [2]]), "val": np.array([[-1], [1]])}
+    labels = {"train": [0, 0, 1, 1], "val": [0, 1]}
+    scores, selection = fit_probe(features, labels, [1.0], predict_split="val")
+    assert scores.argmax(axis=1).tolist() == labels["val"]
+    assert selection == {"C": 1.0, "val_accuracy": 1.0}
 
 
 def test_long_prompt_cannot_remove_response(config, tiny_models):
@@ -29,6 +40,38 @@ def test_response_only_does_not_include_prompt(config, tiny_models):
     tokens, audit = tokenize_pairs(tiny_models, [("alpha " * 100, "beta")], cfg)
     assert audit[0]["prompt_tokens_retained"] == 0
     assert tiny_models.convert_tokens_to_ids("alpha") not in tokens["input_ids"][0].tolist()
+
+
+def test_matched_selection_runs_full_budget_and_saves_best_probe_epoch(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+
+    from teacher_attr import training
+
+    model = torch.nn.Linear(2, 2)
+    batch = (torch.eye(2), torch.tensor([0, 1]))
+
+    def batch_forward(model, batch, device, enc, num_teachers):
+        features, labels = batch
+        scores = model(features)
+        return torch.nn.functional.cross_entropy(scores, labels), scores, labels
+
+    monkeypatch.setattr(training, "batch_forward", batch_forward)
+    scores = iter((0.8, 0.7, 0.9))
+    saved = []
+    result = training.fit_encoder(
+        model,
+        {"train": [batch]},
+        dict(learning_rate=1e-3, weight_decay=0.0, epochs=3, patience=1, early_stopping=False),
+        "cpu",
+        2,
+        saved.append,
+        validation_score=lambda model: next(scores),
+    )
+    assert saved == [1, 3]
+    assert result["best_epoch"] == 3
+    assert result["optimizer_steps"] == 3
+    assert not result["early_stopped"]
 
 
 def test_full_local_pipeline_and_resume(config, sources, tiny_models):
